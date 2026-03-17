@@ -52,15 +52,19 @@ bool VirtualKeyboard::init() {
     return false;
 }
 
-std::string VirtualKeyboard::get_uid() const {
-    std::size_t hash = std::hash<std::string>{}(name);
+std::string VirtualKeyboard::make_uid(const char *dev_name, int bus, int vid, int pid, int ver) {
+    std::size_t hash = std::hash<std::string>{}(dev_name ? dev_name : "");
 
     char buf[64];
     std::snprintf(buf, sizeof(buf),
                   "%04x:%04x:%04x:%04x:%016zx",
-                  bustype, vendor, product, version, hash);
+                  bus, vid, pid, ver, hash);
 
     return buf;
+}
+
+std::string VirtualKeyboard::get_uid() const {
+    return make_uid(name, bustype, vendor, product, version);
 }
 
 void VirtualKeyboard::emit_key(int code, int value) {
