@@ -27,7 +27,7 @@ Config conf;
 bool debug_mode = false;
 
 void signal_handler(int signum) {
-    std::cout << "\nGot exit signal (" << signum << "). Bye." << std::endl;
+    (void)signum;
     loop.stop();
 }
 
