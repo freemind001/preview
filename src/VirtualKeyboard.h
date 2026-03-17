@@ -22,6 +22,8 @@ public:
 
     bool init();
 
+    static std::string make_uid(const char *dev_name, int bus, int vid, int pid, int ver);
+
     std::string get_uid() const;
 
     void emit_key(int code, int value);

@@ -281,7 +281,7 @@ bool configure() {
         return false;
     }
 
-    std::string uid = vk.get_uid();
+    std::string uid = VirtualKeyboard::make_uid(vk.name, vk.bustype, vk.vendor, vk.product, vk.version);
     reader.add_to_blacklist(uid);
 
     bool connected;
