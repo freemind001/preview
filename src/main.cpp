@@ -13,6 +13,8 @@
 #include "EventLoop.h"
 #include "InputReader.h"
 #include "VirtualKeyboard.h"
+#include "AutoCorrector.h"
+#include "ActiveWindow.h"
 
 #define VERSION "0.5"
 #define CONFIG_FILE "/etc/easy-switcher/default.conf"
@@ -24,6 +26,15 @@ VirtualKeyboard vk;
 Converter conv;
 Config conf;
 
+// --- auto-mode addition ---
+AutoCorrector autocorrector;
+ActiveWindow active_window;
+bool auto_mode_active = false;
+int auto_mode_key = 0;             // scancode that toggles auto-mode; 0 = disabled
+bool current_is_ru = false;        // best-guess active layout, tracked live
+bool ls0_down = false, ls1_down = false;
+std::string exclude_apps;          // comma-separated substrings, empty = feature off
+
 bool debug_mode = false;
 
 void signal_handler(int signum) {
@@ -34,6 +45,27 @@ void signal_handler(int signum) {
 void input_handler(int device_fd) {
     int code, value;
     while (reader.fetch(device_fd, code, value)) {
+        // --- auto-mode addition: layout tracking runs on every raw event,
+        // independent of whether push() below considers it meaningful ---
+        if (value == 0 || value == 1) {
+            if (conv.ls_keys[0] != 0 && code == conv.ls_keys[0]) ls0_down = (value == 1);
+            if (conv.ls_keys[1] != 0 && code == conv.ls_keys[1]) ls1_down = (value == 1);
+            if (value == 1) {
+                if (conv.ls_keys[1] == 0 && code == conv.ls_keys[0]) {
+                    current_is_ru = !current_is_ru;
+                } else if (conv.ls_keys[1] != 0 && ls0_down && ls1_down &&
+                           (code == conv.ls_keys[0] || code == conv.ls_keys[1])) {
+                    current_is_ru = !current_is_ru;
+                }
+            }
+        }
+
+        // --- auto-mode addition: toggle key, independent of push()/buffer state ---
+        if (auto_mode_key != 0 && code == auto_mode_key && value == 0) {
+            auto_mode_active = !auto_mode_active;
+            std::cout << "auto-mode: switched " << (auto_mode_active ? "ON" : "OFF") << std::endl;
+        }
+
         if (conv.push(code, value)) {
             if (debug_mode) {
                 std::cout << "Input event: " << reader.get_key_name(code) << " "
@@ -43,6 +75,16 @@ void input_handler(int device_fd) {
             }
 
             Action action_needed = conv.process();
+
+            // --- auto-mode addition: check on SPACE, independent of the
+            // manual double-shift/conv_key pattern above ---
+            if (action_needed == None && auto_mode_active && code == KEY_SPACE && value == 1) {
+                if (!active_window.is_excluded(exclude_apps) &&
+                    autocorrector.should_correct(conv.get_last_word(), current_is_ru)) {
+                    if (debug_mode) std::cout << "auto-mode: wrong layout detected, correcting" << std::endl;
+                    action_needed = ConvertWord;
+                    }
+            }
 
             if (action_needed != None) {
                 if (debug_mode) std::cout << "Convert pattern detected, processing..." << std::endl;
@@ -54,6 +96,7 @@ void input_handler(int device_fd) {
                                 << reader.get_key_state(ev.value) << std::endl;
                     }
                 }
+                current_is_ru = !current_is_ru;  // auto-mode addition: convert() always switches layout
                 reader.flush();
                 if (debug_mode) std::cout << "Buffer: " << conv.get_buffer_dump() << std::endl;
             }
@@ -213,6 +256,77 @@ bool run() {
                 } else {
                     if (debug_mode) std::cout << "Ignoring invalid UID: " << uid << std::endl;
                 }
+            }
+        }
+
+        // --- auto-mode addition: everything below is optional, so unlike
+        // the required keys above, a missing/malformed value just falls
+        // back to its default (get_* already does that) rather than
+        // aborting startup ---
+        bool auto_mode_start = false;
+        conf.get_bool("Easy Switcher", "auto-mode-start", auto_mode_start, false);
+
+        conf.get_int("Easy Switcher", "auto-mode-key", auto_mode_key, 70 /* SCROLLLOCK */);
+
+        int min_word_length = 4;
+        conf.get_int("Easy Switcher", "min-word-length", min_word_length, 4);
+
+        double bigram_threshold = 1.2;
+        conf.get_double("Easy Switcher", "bigram-threshold", bigram_threshold, 1.2);
+
+        std::string start_layout;
+        conf.get_string("Easy Switcher", "start-layout", start_layout, "en");
+        std::transform(start_layout.begin(), start_layout.end(), start_layout.begin(), ::tolower);
+        current_is_ru = (start_layout == "ru");
+
+        std::string dict_en_aff, dict_en_dic, dict_ru_aff, dict_ru_dic;
+        conf.get_string("Easy Switcher", "dict-en-aff", dict_en_aff, "/usr/share/hunspell/en_US.aff");
+        conf.get_string("Easy Switcher", "dict-en-dic", dict_en_dic, "/usr/share/hunspell/en_US.dic");
+        conf.get_string("Easy Switcher", "dict-ru-aff", dict_ru_aff, "/usr/share/hunspell/ru_RU.aff");
+        conf.get_string("Easy Switcher", "dict-ru-dic", dict_ru_dic, "/usr/share/hunspell/ru_RU.dic");
+
+        conf.get_string("Easy Switcher", "exclude-apps", exclude_apps, "");
+        std::string active_window_tool, active_window_user;
+        conf.get_string("Easy Switcher", "active-window-tool", active_window_tool, "kdotool");
+        conf.get_string("Easy Switcher", "active-window-user", active_window_user, "");
+        int active_window_timeout_ms = 200, active_window_cache_ms = 400;
+        conf.get_int("Easy Switcher", "active-window-timeout-ms", active_window_timeout_ms, 200);
+        conf.get_int("Easy Switcher", "active-window-cache-ms", active_window_cache_ms, 400);
+
+        autocorrector.init_char_tables();
+        bool dict_ok = autocorrector.load(dict_en_aff, dict_en_dic, dict_ru_aff, dict_ru_dic,
+                                           min_word_length, bigram_threshold);
+        if (dict_ok) {
+            std::cout << "auto-mode: dictionaries ready"
+                    << (autocorrector.bigrams_ready()
+                            ? " (bigram fallback ready, " + std::to_string(autocorrector.en_bigram_count())
+                              + "/" + std::to_string(autocorrector.ru_bigram_count()) + " en/ru bigrams)"
+                            : " (bigram fallback unavailable)")
+                    << "." << std::endl;
+        } else {
+            std::cerr << "auto-mode: could not load dictionaries, auto-mode unavailable this run."
+                    << std::endl;
+        }
+        auto_mode_active = auto_mode_start && dict_ok;
+        std::cout << "auto-mode: starting " << (auto_mode_active ? "ON" : "OFF")
+                << " (toggle key: " << auto_mode_key << ")." << std::endl;
+
+        active_window.configure(active_window_tool, active_window_user,
+                                 active_window_timeout_ms, active_window_cache_ms);
+        if (!exclude_apps.empty()) {
+            if (active_window_user.empty()) {
+                std::cerr << "auto-mode: exclude-apps is set but active-window-user is not. "
+                        << "This daemon runs as root, so " << active_window_tool << " almost certainly "
+                        << "cannot reach your session DBus bus this way - every check will fail closed, "
+                        << "meaning auto-mode will silently never correct anything. Set active-window-user "
+                        << "to your login username." << std::endl;
+            } else if (!active_window.resolve_uid()) {
+                std::cerr << "auto-mode: could not resolve uid for active-window-user="
+                        << active_window_user << " - exclude-apps will fail closed on every check."
+                        << std::endl;
+            } else {
+                std::cout << "auto-mode: active-window checks will run as " << active_window_user
+                        << " via runuser." << std::endl;
             }
         }
     } else {
@@ -460,7 +574,13 @@ void show_help() {
             << "   -c,   --configure   configure Easy Switcher\n"
             << "   -r,   --run         run\n"
             << "   -d,   --debug       run in a debug mode\n"
-            << "   -h,   --help        show this help" << std::endl;
+            << "   -h,   --help        show this help\n\n"
+            << "Auto-mode (this fork's addition, not upstream): configure by hand in\n"
+            << CONFIG_FILE << ", see docs/AUTO-MODE.md for the full key reference\n"
+            << "(auto-mode-start, auto-mode-key, min-word-length, start-layout,\n"
+            << "dict-en-aff/dic, dict-ru-aff/dic, exclude-apps, active-window-tool,\n"
+            << "active-window-user, active-window-timeout-ms, active-window-cache-ms,\n"
+            << "bigram-threshold)." << std::endl;
 }
 
 int main(int argc, char *argv[]) {

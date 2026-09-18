@@ -285,6 +285,34 @@ std::vector<KeyEvent> Converter::convert(Action action) const {
     return result;
 }
 
+// Same boundary search as convert()'s ConvertWord branch, exposed
+// read-only. Backspaces are already resolved by the time anything reaches
+// here - push() applies them to buffer_ live, so there's nothing left to
+// undo at read time.
+std::vector<KeyEvent> Converter::get_last_word() const {
+    int i = static_cast<int>(buffer_.size()) - 1;
+
+    while (i >= 0 && (buffer_[i].code == KEY_SPACE ||
+                      buffer_[i].code == KEY_ENTER ||
+                      buffer_[i].code == KEY_KPENTER)) {
+        --i;
+    }
+    int end_index = i; // inclusive - last real character of the word
+
+    while (i >= 0 && (buffer_[i].code != KEY_SPACE &&
+                      buffer_[i].code != KEY_ENTER &&
+                      buffer_[i].code != KEY_KPENTER)) {
+        --i;
+    }
+    int start_index = i + 1;
+
+    std::vector<KeyEvent> result;
+    for (int j = start_index; j <= end_index; ++j) {
+        result.push_back(buffer_[j]);
+    }
+    return result;
+}
+
 // Returns readable buffer.
 std::string Converter::get_buffer_dump() const {
     if (buffer_.empty()) return "(empty)";

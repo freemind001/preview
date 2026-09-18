@@ -38,6 +38,13 @@ public:
 
     std::vector<KeyEvent> convert(Action action) const;
 
+    // Returns just the word that would be replaced by ConvertWord, without
+    // the trailing space/enter that triggered the check - same boundary
+    // search convert() uses internally, exposed read-only for auto-mode's
+    // benefit so its idea of "the last word" can never drift from
+    // convert()'s.
+    std::vector<KeyEvent> get_last_word() const;
+
     std::string get_buffer_dump() const;
 
     void clear_buffer();
